@@ -1,0 +1,8 @@
+{
+  "defaultModel": "llama3",
+  "models": [
+    "deepseek-coder",
+    "qwen2.5-coder",
+    "llama3"
+  ]
+}

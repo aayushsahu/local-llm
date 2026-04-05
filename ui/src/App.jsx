@@ -16,7 +16,7 @@ import {
   Textarea,
   VStack,
 } from "@chakra-ui/react";
-import { FiArrowRight, FiInfo, FiMessageCircle, FiSettings, FiStar } from "react-icons/fi";
+import { FiArrowRight, FiInfo, FiMessageCircle, FiMic, FiSettings, FiStar, FiVolume2 } from "react-icons/fi";
 import { consumeOllamaStream } from "./streamOllama.js";
 import modelsConfig from "../../config/ollama-models.json";
 
@@ -67,7 +67,14 @@ export default function App() {
   const [preview, setPreview] = useState("");
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [recognitionActive, setRecognitionActive] = useState(false);
+  const [speechSupported, setSpeechSupported] = useState(false);
+  const [speeching, setSpeeching] = useState(false);
+  const [speechError, setSpeechError] = useState(null);
+  const [voices, setVoices] = useState([]);
+  const [selectedVoice, setSelectedVoice] = useState("");
   const listEndRef = useRef(null);
+  const recognitionRef = useRef(null);
 
   const scrollToBottom = useCallback(() => {
     listEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -76,6 +83,141 @@ export default function App() {
   useEffect(() => {
     scrollToBottom();
   }, [messages, preview, scrollToBottom]);
+
+  useEffect(() => {
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      setSpeechSupported(false);
+      return;
+    }
+
+    const recognition = new SpeechRecognition();
+    recognition.lang = "en-US";
+    recognition.interimResults = true;
+    recognition.continuous = false;
+
+    recognition.onstart = () => {
+      setRecognitionActive(true);
+      setSpeechError(null);
+    };
+
+    recognition.onresult = (event) => {
+      let transcript = "";
+      for (let i = 0; i < event.results.length; i += 1) {
+        transcript += event.results[i][0].transcript;
+      }
+      setInput(transcript);
+      if (event.results[event.results.length - 1].isFinal) {
+        recognition.stop();
+      }
+    };
+
+    recognition.onend = () => {
+      setRecognitionActive(false);
+    };
+
+    const getRecognitionErrorMessage = (error) => {
+      if (!error) return "Speech recognition error";
+      switch (error) {
+        case "aborted":
+          return "Speech recognition was aborted.";
+        case "audio-capture":
+          return "No microphone was found. Check your device input and try again.";
+        case "not-allowed":
+          return "Microphone access was denied. Please allow microphone use in your browser.";
+        case "service-not-allowed":
+          return "Microphone access is blocked by browser or OS settings.";
+        case "network":
+          return "Speech recognition network error. Check your internet connection and browser permissions.";
+        case "no-speech":
+          return "No speech was detected. Please speak clearly and try again.";
+        case "no-match":
+          return "Speech was not recognized. Please try again.";
+        default:
+          return `Speech recognition error: ${error}`;
+      }
+    };
+
+    recognition.onerror = (event) => {
+      setSpeechError(getRecognitionErrorMessage(event.error));
+      setRecognitionActive(false);
+    };
+
+    recognitionRef.current = recognition;
+    setSpeechSupported(true);
+
+    return () => {
+      recognition.stop?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!window.speechSynthesis) return;
+
+    const loadVoices = () => {
+      const availableVoices = window.speechSynthesis.getVoices();
+      setVoices(availableVoices);
+      if (!selectedVoice && availableVoices.length > 0) {
+        setSelectedVoice(availableVoices[0].name);
+      }
+    };
+
+    loadVoices();
+    window.speechSynthesis.onvoiceschanged = loadVoices;
+
+    return () => {
+      window.speechSynthesis.onvoiceschanged = null;
+    };
+  }, [selectedVoice]);
+
+  const speakText = (text) => {
+    if (!window.speechSynthesis) {
+      setSpeechError("Speech synthesis is not supported in this browser.");
+      return;
+    }
+
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = "en-US";
+    const voice = voices.find((voiceItem) => voiceItem.name === selectedVoice);
+    if (voice) {
+      utterance.voice = voice;
+    }
+    utterance.onstart = () => setSpeeching(true);
+    utterance.onend = () => setSpeeching(false);
+    utterance.onerror = (event) => {
+      setSpeechError(event.error || "Speech synthesis error");
+      setSpeeching(false);
+    };
+
+    window.speechSynthesis.cancel();
+    window.speechSynthesis.speak(utterance);
+  };
+
+  const getLatestAssistantText = () => {
+    const assistantMessages = messages.filter((msg) => msg.role === "assistant");
+    return assistantMessages.length ? assistantMessages[assistantMessages.length - 1].text : preview;
+  };
+
+  const handleSpeakResponse = () => {
+    const text = getLatestAssistantText();
+    if (!text) {
+      setSpeechError("No assistant response available to read aloud.");
+      return;
+    }
+    setSpeechError(null);
+    speakText(text);
+  };
+
+  const startVoiceInput = () => {
+    const recognition = recognitionRef.current;
+    if (!recognition) return;
+    setSpeechError(null);
+    try {
+      recognition.start();
+    } catch (error) {
+      setSpeechError("Unable to start speech recognition. Please refresh and try again.");
+    }
+  };
 
   async function handleSend() {
     const trimmed = input.trim();
@@ -285,6 +427,49 @@ export default function App() {
                   disabled={loading}
                   rows={3}
                 />
+                <HStack spacing={2} mt={3} flexWrap="wrap">
+                  <Field.Root flex="1">
+                    <Field.Label fontWeight="medium">Voice</Field.Label>
+                    <NativeSelect.Root size="sm" disabled={voices.length === 0}>
+                      <NativeSelect.Field
+                        fontFamily="mono"
+                        value={selectedVoice}
+                        onChange={(e) => setSelectedVoice(e.target.value)}
+                      >
+                        {voices.map((voice) => (
+                          <option key={voice.name} value={voice.name}>
+                            {voice.name} {voice.lang ? `(${voice.lang})` : ""}
+                          </option>
+                        ))}
+                      </NativeSelect.Field>
+                      <NativeSelect.Indicator />
+                    </NativeSelect.Root>
+                  </Field.Root>
+
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    leftIcon={<Icon as={FiMic} />}
+                    onClick={startVoiceInput}
+                    disabled={!speechSupported || recognitionActive}
+                  >
+                    {recognitionActive ? "Listening..." : "Use mic"}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    leftIcon={<Icon as={FiVolume2} />}
+                    onClick={handleSpeakResponse}
+                    disabled={speeching || (!preview && !messages.some((msg) => msg.role === "assistant"))}
+                  >
+                    {speeching ? "Speaking..." : "Read response"}
+                  </Button>
+                </HStack>
+                {speechError ? (
+                  <Text color="red.300" fontSize="sm" mt={2}>
+                    {speechError}
+                  </Text>
+                ) : null}
                 <Field.HelperText>
                   The Node server forwards requests to Ollama (override URL with env{" "}
                   <Text as="span" fontFamily="mono">
